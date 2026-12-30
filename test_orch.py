@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 CLI = Path(__file__).with_name("orch.py")
@@ -118,7 +119,10 @@ class Workflow(unittest.TestCase):
 
     def test_audit_mutation_denies_dispatch(self):
         self.approve("return-1")
-        with sqlite3.connect(self.state / "orchestration.sqlite") as db:
+        with (
+            closing(sqlite3.connect(self.state / "orchestration.sqlite")) as db,
+            db,
+        ):
             db.execute("UPDATE audit SET hash = 'corrupted' WHERE seq=1")
         self.assertFalse(self.call("status")["audit_valid"])
         self.assertEqual(

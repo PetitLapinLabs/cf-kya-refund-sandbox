@@ -5,6 +5,7 @@ import secrets
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 from provider import Provider
@@ -90,7 +91,10 @@ class SignedBoundary(StripeRail):
     def test_evidence_changed_and_bad_token_deny_actual_dispatch(self):
         with self.server() as url:
             self.authorize(url)
-            with sqlite3.connect(self.workflow / "orchestration.sqlite") as d:
+            with (
+                closing(sqlite3.connect(self.workflow / "orchestration.sqlite")) as d,
+                d,
+            ):
                 raw = d.execute("SELECT token FROM signed_grants").fetchone()[0]
                 x = json.loads(raw)
                 x["mac"] = "0" * 64
@@ -99,7 +103,10 @@ class SignedBoundary(StripeRail):
                 "bad binding authenticator",
                 self.cli(url, "dispatch", "return-1", code=2)["reason"],
             )
-            with sqlite3.connect(self.workflow / "orchestration.sqlite") as d:
+            with (
+                closing(sqlite3.connect(self.workflow / "orchestration.sqlite")) as d,
+                d,
+            ):
                 d.execute("UPDATE signed_grants SET token=?", (raw,))
             self.cli(url, "change-evidence", "return-1")
             self.assertIn(

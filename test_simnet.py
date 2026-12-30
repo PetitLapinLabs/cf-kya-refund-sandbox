@@ -1,16 +1,15 @@
 """CLI subprocesses against a separate process over real loopback sockets."""
 
 import json
-import select
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from contextlib import contextmanager
 from pathlib import Path
 
 from provider import Provider
+from server_fixture import running_server
 from simnet import NetworkProvider, ProviderUnavailable
 
 HERE = Path(__file__).resolve().parent
@@ -24,9 +23,8 @@ class NetworkWorkflow(unittest.TestCase):
         self.state = self.root / "workflow"
         self.payments = self.root / "provider" / "refunds.sqlite"
 
-    @contextmanager
     def server(self, mode, port=0):
-        p = subprocess.Popen(
+        return running_server(
             [
                 sys.executable,
                 "-B",
@@ -41,26 +39,10 @@ class NetworkWorkflow(unittest.TestCase):
                 ".9",
                 "--visibility",
                 "3.5",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            ]
         )
-        try:
-            ready = select.select([p.stdout], [], [], 5)[0]
-            self.assertTrue(ready, "simulated provider startup timed out")
-            line = p.stdout.readline()
-            self.assertTrue(line, "provider exited during startup")
-            yield json.loads(line)["url"]
-        finally:
-            p.terminate()
-            try:
-                p.communicate(timeout=4)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                p.communicate(timeout=4)
 
-    def cli(self, url, *argv):
+    def cli(self, url, *argv, code=0):
         p = subprocess.run(
             [
                 sys.executable,
@@ -76,6 +58,7 @@ class NetworkWorkflow(unittest.TestCase):
             text=True,
             timeout=12,
         )
+        self.assertEqual(p.returncode, code, (argv, p.stdout, p.stderr))
         self.assertTrue(p.stdout, (argv, p.returncode, p.stderr))
         return json.loads(p.stdout)
 
@@ -98,16 +81,20 @@ class NetworkWorkflow(unittest.TestCase):
         with self.server("after") as url:
             self.approve(url, "return-1")
             before = time.monotonic()
-            first = self.cli(url, "dispatch", "return-1")
+            first = self.cli(url, "dispatch", "return-1", code=3)
             self.assertEqual(first["result"], "pending")
             self.assertGreaterEqual(time.monotonic() - before, 0.18)
             durable = Provider(self.payments).list_receipts()
             self.assertEqual(len(durable), 1)
             with self.assertRaises(ProviderUnavailable):
                 NetworkProvider(url).lookup(durable[0]["op_id"])
-            self.assertEqual(self.cli(url, "dispatch", "return-1")["result"], "pending")
+            self.assertEqual(
+                self.cli(url, "dispatch", "return-1", code=3)["result"], "pending"
+            )
             self.assertEqual(self.cli(url, "revoke", "return-1")["result"], "revoked")
-        self.assertEqual(self.cli(url, "dispatch", "return-1")["result"], "pending")
+        self.assertEqual(
+            self.cli(url, "dispatch", "return-1", code=3)["result"], "pending"
+        )
         with self.server("none", int(url.rsplit(":", 1)[1])) as restarted:
             self.assertEqual(restarted, url)
             r = self.cli(restarted, "dispatch", "return-1")
@@ -138,9 +125,13 @@ class NetworkWorkflow(unittest.TestCase):
     def test_timeout_before_commit_does_not_resubmit_unknown_effect(self):
         with self.server("before") as url:
             self.approve(url, "return-1")
-            self.assertEqual(self.cli(url, "dispatch", "return-1")["result"], "pending")
+            self.assertEqual(
+                self.cli(url, "dispatch", "return-1", code=3)["result"], "pending"
+            )
             self.assertEqual(Provider(self.payments).list_receipts(), [])
-            self.assertEqual(self.cli(url, "dispatch", "return-1")["result"], "pending")
+            self.assertEqual(
+                self.cli(url, "dispatch", "return-1", code=3)["result"], "pending"
+            )
             self.assertEqual(
                 NetworkProvider(url)._request("/status")["refund_calls_this_session"], 1
             )

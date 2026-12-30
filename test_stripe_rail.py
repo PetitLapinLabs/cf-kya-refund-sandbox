@@ -2,16 +2,15 @@
 
 import json
 import secrets
-import select
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from contextlib import contextmanager
 from pathlib import Path
 
 from provider import Provider
+from server_fixture import running_server
 from stripe_rail import (
     canonical,
     fixture_event,
@@ -33,9 +32,8 @@ class StripeRail(unittest.TestCase):
         self.keypath = self.root / "simsecret"
         self.keypath.write_bytes(self.secret)
 
-    @contextmanager
     def server(self, status="succeeded"):
-        p = subprocess.Popen(
+        return running_server(
             [
                 sys.executable,
                 "-B",
@@ -44,21 +42,8 @@ class StripeRail(unittest.TestCase):
                 str(self.provider),
                 "--refund-status",
                 status,
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            ]
         )
-        try:
-            self.assertTrue(select.select([p.stdout], [], [], 5)[0])
-            yield json.loads(p.stdout.readline())["url"]
-        finally:
-            p.terminate()
-            try:
-                p.communicate(timeout=4)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                p.communicate(timeout=4)
 
     def cli(self, url, *args, code=0):
         res = subprocess.run(
