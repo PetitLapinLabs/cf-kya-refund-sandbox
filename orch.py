@@ -98,6 +98,10 @@ def bind_backend(db, address):
     with tx(db):
         row = db.execute("SELECT address FROM backend WHERE id=1").fetchone()
         if row is None:
+            if db.execute("SELECT 1 FROM audit LIMIT 1").fetchone() or db.execute(
+                "SELECT 1 FROM workflow LIMIT 1"
+            ).fetchone():
+                raise ValueError("missing backend binding on existing state")
             db.execute("INSERT INTO backend VALUES (1,?)", (address,))
             audit(db, "backend_bound", address=address)
         elif row[0] != address:
@@ -212,13 +216,26 @@ def signed_action(w, req):
     )
 
 
-def grant_for(db, op):
+def pinned_pq(db, gate):
+    row = db.execute("SELECT address FROM backend WHERE id=1").fetchone()
+    address = row[0] if row else ""
+    pin = getattr(gate, "pin", None)
+    if address.startswith("pq-v1:") or pin is not None:
+        if address != pin:
+            raise ValueError("PQ backend binding required")
+        return True
+    return False
+
+
+def grant_for(db, op, gate=None):
     from delegation import Action, Grant
 
     row = db.execute("SELECT token FROM signed_grants WHERE op=?", (op,)).fetchone()
     if row is None:
         raise ValueError("signed grant missing")
     try:
+        if pinned_pq(db, gate):
+            return gate.parse(row["token"])
         v = json.loads(row["token"])
         return Grant(v["id"], Action(**v["action"]), v["expires"], v["mac"])
     except (KeyError, TypeError, ValueError) as ex:
@@ -239,7 +256,7 @@ def revoke_grant(db, case, gate):
     if gate is None:
         raise ValueError("signed fixture required")
     with tx(db):
-        grant = grant_for(db, op)
+        grant = grant_for(db, op, gate)
         db.execute("INSERT OR IGNORE INTO revoked VALUES (?)", (grant.id,))
         audit(db, "delegation_revoked", op=op, grant_id=grant.id)
     return {"result": "delegation_revoked"}
@@ -272,6 +289,7 @@ def approve(db, case, ttl, gate=None):
             or not 1 <= ttl <= 600
         ):
             raise ValueError("approval not permitted")
+        pq = pinned_pq(db, gate)
         deadline = epoch() + ttl
         db.execute(
             "UPDATE workflow SET approved_until=?,approval_digest=? WHERE op=?",
@@ -288,6 +306,8 @@ def approve(db, case, ttl, gate=None):
         if gate is not None:
             seed_evidence(db, gate, req)
             actual = signed_action(w, req)
+            if pq:
+                actual = gate.bind(actual, op)
             token = gate.issue(actual, deadline)
             binding = gate._check(db, token, actual, w["owner"])
             db.execute(
@@ -316,6 +336,7 @@ def revoke(db, case):
 
 
 def validate(db, w, req, gate=None):
+    pq = pinned_pq(db, gate)
     if w["revoked"]:
         return "approval revoked"
     if not w["reviewed"] or not w["approval_digest"]:
@@ -330,8 +351,13 @@ def validate(db, w, req, gate=None):
         return "request, business evidence or policy changed"
     if gate is not None:
         try:
-            grant = grant_for(db, req["operation_id"])
-            binding = gate._check(db, grant, signed_action(w, req), w["owner"])
+            grant = grant_for(db, req["operation_id"], gate)
+            actual = signed_action(w, req)
+            if pq:
+                actual = gate.bind(actual, req["operation_id"])
+                if grant.expires != w["approved_until"]:
+                    return "grant expiry mismatch"
+            binding = gate._check(db, grant, actual, w["owner"])
             queued = db.execute(
                 "SELECT digest FROM queue WHERE id=?", (grant.id,)
             ).fetchone()
@@ -377,13 +403,20 @@ def pending(db, op, stage, reason):
     return {"result": "pending", "reason": reason, "op_id": op}
 
 
-def acknowledge(db, op, req, found, result, remote):
+def acknowledge(db, op, req, found, result, remote, evidence=None):
     try:
         checked_receipt(found, op, req)
     except ValueError:
         if not remote:
             raise
         return pending(db, op, result, "provider receipt unavailable or does not match")
+    if evidence is not None:
+        try:
+            envelope = evidence.seal(found)
+        except Exception:
+            # No ACK on key, signing or HPKE failure. Keep lookup-only recovery.
+            return pending(db, op, result, "receipt evidence unavailable")
+        db.execute("INSERT INTO pq_receipts VALUES (?,?)", (op, envelope))
     db.execute(
         "UPDATE workflow SET receipt=?,provider_unknown=0 WHERE op=?",
         (encode(found), op),
@@ -420,6 +453,7 @@ def dispatch(
         if not verify_audit(db):
             raise ValueError("audit chain invalid")
         w = get(db, op)
+        pinned_pq(db, gate)
         if not w["intent"]:
             problem = validate(db, w, req, gate)
             if problem:
@@ -450,7 +484,8 @@ def dispatch(
         except unavailable_error:
             return pending(db, op, "lookup", "provider lookup unavailable")
         if found is not None:
-            return acknowledge(db, op, req, found, "reconciled", remote)
+            return acknowledge(db, op, req, found, "reconciled", remote,
+                               getattr(gate, "evidence", None))
         if w["provider_unknown"]:
             return pending(
                 db,
@@ -576,6 +611,10 @@ def main():
         type=Path,
         help="private synthetic simdg_ fixture secret (HMAC)",
     )
+    p.add_argument("--pq-public", type=Path)
+    p.add_argument("--pq-epoch", type=int)
+    p.add_argument("--pq-issuer", type=Path)
+    p.add_argument("--pq-receipt-signer", type=Path)
     rails = p.add_mutually_exclusive_group()
     rails.add_argument(
         "--provider-url",
@@ -616,6 +655,13 @@ def main():
     w.add_argument("--signature", required=True)
     w.add_argument("--secret-file", type=Path, required=True)
     args = p.parse_args()
+    if any(x is not None for x in (args.pq_public, args.pq_epoch, args.pq_issuer,
+                                   args.pq_receipt_signer)):
+        if (not args.pq_public or not args.pq_epoch or args.delegation_key_file
+                or bool(args.pq_issuer) != (args.command == "approve")
+                or bool(args.pq_receipt_signer) !=
+                (args.command == "dispatch" and bool(args.stripe_fixture_url))):
+            p.error("invalid PQ mode, epoch or signer selection")
     if args.command == "stripe-webhook" and not args.stripe_fixture_url:
         p.error("stripe-webhook requires --stripe-fixture-url")
     args.state_dir.mkdir(parents=True, exist_ok=True)
@@ -649,7 +695,13 @@ def main():
                 else "isolated local SQLite simulator"
             )
             gate = None
-            if args.delegation_key_file:
+            if args.pq_public:
+                from pq_fixture import PQGate
+
+                gate = PQGate(args, address)
+                bind_backend(db, gate.pin)
+                gate.initialize(args.state_dir / "orchestration.sqlite")
+            elif args.delegation_key_file:
                 import re
 
                 from delegation import Gate

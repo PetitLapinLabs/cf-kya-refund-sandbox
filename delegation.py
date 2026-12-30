@@ -40,6 +40,9 @@ class Gate:
     def __init__(self, db_path, secret, *, clock=time.time):
         if type(secret) is not bytes or len(secret) < 32:
             raise ValueError("fixture secret must be at least 32 bytes")
+        self._initialize(db_path, secret, clock)
+
+    def _initialize(self, db_path, secret, clock):
         self.db_path, self.secret, self.clock = db_path, secret, clock
         with self._tx() as db:
             db.execute(
@@ -121,16 +124,19 @@ class Gate:
         with self._tx() as db:
             db.execute("INSERT OR IGNORE INTO revoked VALUES (?)", (grant_id,))
 
-    def _check(self, db, grant, actual, subject):
-        if actual != grant.action or actual.actor != subject:
-            raise Denied("action or authenticated actor not bound")
-        payload = self._payload(grant.id, actual, grant.expires)
+    def _verify(self, grant, payload):
         if (
             type(grant.mac) is not str
             or not re.fullmatch(r"[0-9a-f]{64}", grant.mac)
             or not hmac.compare_digest(self._mac(payload), grant.mac)
         ):
             raise Denied("bad binding authenticator")
+
+    def _check(self, db, grant, actual, subject):
+        if actual != grant.action or actual.actor != subject:
+            raise Denied("action or authenticated actor not bound")
+        payload = self._payload(grant.id, actual, grant.expires)
+        self._verify(grant, payload)
         if self.clock() >= grant.expires:
             raise Denied("authorization expired")
         if db.execute("SELECT 1 FROM revoked WHERE id=?", (grant.id,)).fetchone():
