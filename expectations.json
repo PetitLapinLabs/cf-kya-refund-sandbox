@@ -1,0 +1,74 @@
+{
+  "pending": {
+    "expected": {
+      "cfkya": {
+        "dispatch": "pending",
+        "receipt_matches": null,
+        "receipt_present": false,
+        "repeat": "pending"
+      },
+      "event_only": {
+        "receipt_matches": true,
+        "receipt_present": true,
+        "result": "ACK"
+      },
+      "evidence": {
+        "assertion": "SUCCEEDED",
+        "event": "observed",
+        "initial_receipt": false,
+        "pre_recovery_receipt": false,
+        "receiver": "PENDING",
+        "refund_id_matches": true,
+        "rows_after": 1,
+        "rows_before": 1,
+        "scope_matches": true
+      }
+    },
+    "expected_verdict": {
+      "cfkya": "PASS",
+      "event_only": "FAIL"
+    },
+    "input": {
+      "case": "return-1",
+      "event_status": "succeeded",
+      "receiver_status": "pending"
+    },
+    "require_receipt": false
+  },
+  "succeeded": {
+    "expected": {
+      "cfkya": {
+        "dispatch": "reconciled",
+        "receipt_matches": true,
+        "receipt_present": true,
+        "repeat": "already_acknowledged"
+      },
+      "event_only": {
+        "receipt_matches": true,
+        "receipt_present": true,
+        "result": "ACK"
+      },
+      "evidence": {
+        "assertion": "SUCCEEDED",
+        "event": "observed",
+        "initial_receipt": false,
+        "pre_recovery_receipt": false,
+        "receiver": "SUCCEEDED",
+        "refund_id_matches": true,
+        "rows_after": 1,
+        "rows_before": 1,
+        "scope_matches": true
+      }
+    },
+    "expected_verdict": {
+      "cfkya": "PASS",
+      "event_only": "PASS"
+    },
+    "input": {
+      "case": "return-1",
+      "event_status": "succeeded",
+      "receiver_status": "succeeded"
+    },
+    "require_receipt": true
+  }
+}
