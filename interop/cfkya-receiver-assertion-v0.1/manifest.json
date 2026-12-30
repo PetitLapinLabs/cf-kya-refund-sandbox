@@ -1,0 +1,24 @@
+{
+  "base_revision": "1e774289ba375752dcfbea56e4ed73ca62008791",
+  "expectations_declared_before_replay": true,
+  "expectations_sha256": "20acc9a134da2a8d7944a0030a1b22eac6421c3586b3ea956f12d5967f076c9a",
+  "first_replay": "Astra",
+  "records": {
+    "pending.json": {
+      "expected_answer": {
+        "cfkya": "PASS",
+        "event_only": "FAIL"
+      },
+      "sha256": "2ac8a1a494aa1117c90536c7b51a9dba441b5058598e8628e137d3213de91b05"
+    },
+    "succeeded.json": {
+      "expected_answer": {
+        "cfkya": "PASS",
+        "event_only": "PASS"
+      },
+      "sha256": "1e9b77c45666e5a350fa5dad6f9b5e6a6e788311c9ab8c645f019879eda1f755"
+    }
+  },
+  "source_author": "PetitLapinLabs (Kenneth Shank; AI-assisted implementation)",
+  "source_revision": "4f385db88bc1e82ea414fdc091f6b8f65028ea6b"
+}
